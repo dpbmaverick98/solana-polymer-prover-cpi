@@ -2,6 +2,8 @@ use anchor_lang::prelude::*;
 use polymer_prover::cpi::accounts::{LoadProof as PolymerLoadProof, ValidateEvent as PolymerValidateEvent};
 use polymer_prover::instructions::validate_event::ValidateEventResult;
 use anchor_lang::solana_program::program::get_return_data;
+use anchor_lang::solana_program::keccak::hashv;
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 declare_id!("J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa");
 
@@ -28,9 +30,20 @@ pub mod my_anchor_project {
         // Get the actual runtime program ID
         let program_id = ctx.program_id;
 
-        // Emit properly formatted log with "Prove:" prefix and program ID
-        msg!("Prove: program: {}, EVENT_NAME: {}, Key: {}, Value: {}, Nonce: {}", 
-             program_id, "KEY_VALUE_LOG", key, value, logger_account.nonce);
+        // Hash the values. Each text field is hashed on its own first, so the result is the same
+        // as keccak256(abi.encodePacked(keccak256(key), keccak256(value), uint64(nonce))) in Solidity.
+        let hash = hashv(&[
+            &hashv(&[key.as_bytes()]).0,
+            &hashv(&[value.as_bytes()]).0,
+            &logger_account.nonce.to_be_bytes(),
+        ]);
+
+        // Emit properly formatted log with "Prove:" prefix and program ID.
+        // The message is the hash in base64: always 44 characters.
+        msg!("Prove: program: {}, {}", program_id, STANDARD.encode(hash.0));
+
+        // A normal log with the values, for whoever submits the proof. It is not proven.
+        msg!("Key: {}, Value: {}, Nonce: {}", key, value, logger_account.nonce);
 
         Ok(())
     }

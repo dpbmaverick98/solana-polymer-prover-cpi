@@ -1,10 +1,16 @@
 import { ethers } from 'ethers';
+import { PublicKey } from '@solana/web3.js';
 import * as fs from 'fs';
 import * as path from 'path';
 
 // EVM Chain Configuration
 const EVM_RPC_URL = 'https://base-sepolia.g.alchemy.com/v2/Jtbf7OFzzUjJb8RTdJ9tfHJ_F90hiGew';
 const PROVER_ADDRESS = '0xabC91c12Bda41BCd21fFAbB95A9e22eE18C4B513';
+
+// The proof must come from Solana and from this program. Change it if you deploy your own.
+const SOLANA_CHAIN_ID = 2n;
+const PROGRAM_ID = new PublicKey('J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa');
+const PROGRAM_ID_HEX = '0x' + PROGRAM_ID.toBuffer().toString('hex');
 
 // ABI for the validateSolLogs function
 const PROVER_ABI = [
@@ -58,7 +64,20 @@ function base64ToHex(base64: string): string {
 /**
  * Validates a Solana proof on an EVM chain
  */
-async function validateProofOnEVM(proofFilePath: string) {
+// The message the Solana program logs for these values: the base64 text of
+// keccak256(keccak256(key) ‖ keccak256(value) ‖ nonce as 8 bytes).
+export function expectedMessageFor(key: string, value: string, nonce: bigint): string {
+  const hash = ethers.solidityPackedKeccak256(
+    ['bytes32', 'bytes32', 'uint64'],
+    [ethers.keccak256(ethers.toUtf8Bytes(key)), ethers.keccak256(ethers.toUtf8Bytes(value)), nonce]
+  );
+  return ethers.encodeBase64(hash);
+}
+
+async function validateProofOnEVM(
+  proofFilePath: string,
+  expected?: { key: string; value: string; nonce: bigint }
+) {
   console.log(`Reading proof from: ${proofFilePath}`);
   
   if (!fs.existsSync(proofFilePath)) {
@@ -127,18 +146,33 @@ async function validateProofOnEVM(proofFilePath: string) {
     
     logMessages.forEach((log: string, index: number) => {
       console.log(`[${index + 1}] ${log}`);
-      
-      // Highlight the key-value log with color
-      if (log.includes('Key:') && log.includes('Value:') && log.includes('Nonce:')) {
-        const matches = log.match(/Key: (.+), Value: (.+), Nonce: (\d+)/);
-        if (matches) {
-          console.log('\nExtracted Key-Value:');
-          console.log(`  Key   : \x1b[32m${matches[1]}\x1b[0m`);
-          console.log(`  Value : \x1b[32m${matches[2]}\x1b[0m`);
-          console.log(`  Nonce : \x1b[32m${matches[3]}\x1b[0m`);
-        }
-      }
     });
+
+    // A valid proof can be for any chain and any program. Check both before trusting the messages.
+    if (BigInt(chainId) !== SOLANA_CHAIN_ID) {
+      throw new Error(`Must be from Solana: chain ID is ${chainId}`);
+    }
+    if (programID.toLowerCase() !== PROGRAM_ID_HEX) {
+      throw new Error(`Untrusted program ID: ${programID}`);
+    }
+
+    // A proof covers the messages joined together, not how they are split. Join them first.
+    const joined = logMessages.join('');
+    if (joined.length !== 44) {
+      throw new Error(`Unexpected message length: ${joined.length}, expected 44`);
+    }
+    console.log(`\nProven hash (base64): ${joined}`);
+
+    if (expected) {
+      const expectedMessage = expectedMessageFor(expected.key, expected.value, expected.nonce);
+      if (joined !== expectedMessage) {
+        throw new Error('Values do not match the proof');
+      }
+      console.log('\nValues match the proof:');
+      console.log(`  Key   : \x1b[32m${expected.key}\x1b[0m`);
+      console.log(`  Value : \x1b[32m${expected.value}\x1b[0m`);
+      console.log(`  Nonce : \x1b[32m${expected.nonce}\x1b[0m`);
+    }
     
     return { chainId, programID, logMessages };
     
@@ -168,14 +202,16 @@ async function validateProofOnEVM(proofFilePath: string) {
 async function main() {
   if (process.argv.length < 3) {
     console.error('Please provide a proof file path');
-    console.error('Usage: ts-node app/validate-evm-proof.ts <proof-file-path>');
+    console.error('Usage: ts-node app/validate-evm-proof.ts <proof-file-path> [key value nonce]');
     process.exit(1);
   }
   
   const proofFilePath = process.argv[2];
+  const [key, value, nonce] = process.argv.slice(3);
+  const expected = nonce !== undefined ? { key, value, nonce: BigInt(nonce) } : undefined;
   
   try {
-    await validateProofOnEVM(proofFilePath);
+    await validateProofOnEVM(proofFilePath, expected);
   } catch (error) {
     console.error('Failed to validate proof');
     process.exit(1);
