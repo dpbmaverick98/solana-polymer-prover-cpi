@@ -64,7 +64,8 @@ ts-node app/simple-key-value-client.ts "key-name" "value-data"
 
 This will:
 - Initialize a logger account if needed
-- Emit a log in the format: `Prove: Key: key-name, Value: value-data, Nonce: X`
+- Emit a provable log in the format: `Prove: program: PROGRAM_ID, HASH`, where `HASH` is the base64 keccak256 hash of the key, the value and the nonce (always 44 characters)
+- Emit a normal log with the values: `Key: key-name, Value: value-data, Nonce: X`. It is not proven; it is there so you can read the values
 - Return a transaction signature/ID
 
 ### 2. Request a proof from Polymer API
@@ -94,36 +95,49 @@ This will:
 
 ```bash
 # Using Bun
-bun run validate-evm PROOF_FILE_PATH
+bun run validate-evm PROOF_FILE_PATH KEY VALUE NONCE
 
 # Or directly
-bun run app/validate-evm-proof.ts PROOF_FILE_PATH
+bun run app/validate-evm-proof.ts PROOF_FILE_PATH KEY VALUE NONCE
 
 # Using Node.js
-ts-node app/validate-evm-proof.ts PROOF_FILE_PATH
+ts-node app/validate-evm-proof.ts PROOF_FILE_PATH KEY VALUE NONCE
 ```
 
 Example:
 ```bash
-bun run validate-evm proof-167887.json
+bun run validate-evm proof-167887.json key-name value-data 3
 ```
+
+`KEY`, `VALUE` and `NONCE` are the values you logged. Without them the script only prints the proven hash.
 
 This will:
 - Connect to the Base Sepolia testnet
 - Convert the base64 proof to hex format
 - Verify the proof using Polymer's validator contract
 - Display the validated log messages
+- Check that the hash of `KEY`, `VALUE` and `NONCE` matches the proven message
 
 ## Key Components
 
 ### 1. Emitting Provable Logs
 
-In your Solana program, use the format:
+In your Solana program, log the hash of your values, not the values themselves:
 ```rust
-msg!("Prove: Key: {}, Value: {}, Nonce: {}", key, value, nonce);
+let hash = hashv(&[
+    &hashv(&[key.as_bytes()]).0,
+    &hashv(&[value.as_bytes()]).0,
+    &nonce.to_be_bytes(),
+]);
+msg!("Prove: program: {}, {}", ctx.program_id, STANDARD.encode(hash.0));
 ```
 
-The "Prove:" prefix is required for logs to be provable.
+The "Prove: program: PROGRAM_ID," prefix is required for logs to be provable. The message after it is always 44 characters, whatever the size of the values.
+
+On the EVM side the same hash is `keccak256(abi.encodePacked(keccak256(bytes(key)), keccak256(bytes(value)), uint64(nonce)))`. A contract should:
+1. Join all returned `logMessages` in order. A proof covers the joined text, not how it is split.
+2. Require the joined text to be exactly 44 characters.
+3. Compare it with the base64 text of the hash of the values it was given.
 
 ### 2. Polymer API Configuration
 
